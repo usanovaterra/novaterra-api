@@ -557,6 +557,19 @@ const datos = {
     if (!x) { FILE.respaldos.push(row); } else { Object.assign(x, row); }
     salvarArchivo(); return row;
   },
+  // ---- Sincronización en tiempo real (por registro) ----
+  async syncPull(uid, desde, limite) {
+    const d = (+desde) || 0, lim = (+limite) || 1000;
+    if (USA_SB) return await sb('GET', 'sync?usuario_id=eq.' + encodeURIComponent(uid) + '&version=gt.' + d + '&select=coleccion,item_id,datos,borrado,version&order=version.asc&limit=' + lim);
+    return (FILE.sync || []).filter(r => r.usuario_id === uid && r.version > d).sort((a, b) => a.version - b.version).slice(0, lim);
+  },
+  async syncUpsert(row) {
+    if (USA_SB) { const r = await sb('POST', 'sync', row, 'resolution=merge-duplicates,return=representation'); return r && r[0]; }
+    if (!FILE.sync) FILE.sync = [];
+    let x = FILE.sync.find(y => y.usuario_id === row.usuario_id && y.coleccion === row.coleccion && y.item_id === row.item_id);
+    if (!x) { FILE.sync.push(row); } else { Object.assign(x, row); }
+    salvarArchivo(); return row;
+  },
   async agregarPrecio(p) {
     if (USA_SB) { const r = await sb('POST', 'precios', p); return r[0]; }
     if (!FILE.precios) FILE.precios = [];
@@ -659,6 +672,9 @@ const TOKENS = {}; // compatibilidad con sesiones viejas (en memoria)
 const ESCANER = {}; // { SESION: { seq, items:[], t } }
 function escanerLimpiar(){ var ahora=Date.now(); for(var k in ESCANER){ if(ESCANER[k]&&ahora-(ESCANER[k].t||0)>30*60*1000) delete ESCANER[k]; } }
 setInterval(escanerLimpiar, 10*60*1000);
+// Sincronización: versión monótona creciente (una sola instancia en Render)
+let SYNC_VER = Date.now();
+function nextVer() { SYNC_VER = Math.max(SYNC_VER + 1, Date.now()); return SYNC_VER; }
 const id = (p) => p + crypto.randomBytes(6).toString('hex');
 
 // ---------- Límite de intentos de login (anti fuerza bruta) ----------
@@ -755,6 +771,30 @@ async function router(req, res) {
     const items = (s.items || []).filter(function (x) { return x.n > desde; });
     const viva = !!(s.t && (Date.now() - s.t < 15 * 60 * 1000));
     return enviar(res, 200, { items: items, seq: s.seq || 0, viva: viva });
+  }
+
+  // ---- Sincronización por cuenta (todos los computadores ven lo mismo) ----
+  if (ruta === '/api/sync' && metodo === 'GET') {
+    const u = await usuarioDe(req); if (!u) return enviar(res, 401, { error: 'Entra a tu cuenta' });
+    const desde = parseInt(url.searchParams.get('desde') || '0', 10) || 0;
+    let items; try { items = await datos.syncPull(u.id, desde, 1000); } catch (e) { return enviar(res, 200, { ok: false, error: String((e && e.message) || e) }); }
+    let maxv = desde; (items || []).forEach(r => { if (r.version > maxv) maxv = r.version; });
+    return enviar(res, 200, { ok: true, items: items || [], version: maxv });
+  }
+  if (ruta === '/api/sync' && metodo === 'POST') {
+    const u = await usuarioDe(req); if (!u) return enviar(res, 401, { error: 'Entra a tu cuenta' });
+    const b = await leerBody(req);
+    const items = Array.isArray(b.items) ? b.items.slice(0, 500) : [];
+    let maxv = 0, guardados = 0;
+    for (const it of items) {
+      const col = String(it.coleccion || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+      const iid = String(it.item_id || '').slice(0, 120);
+      if (!col || !iid) continue;
+      const v = nextVer();
+      try { await datos.syncUpsert({ usuario_id: u.id, coleccion: col, item_id: iid, datos: (it.datos !== undefined ? it.datos : null), borrado: !!it.borrado, version: v }); } catch (e) { return enviar(res, 200, { ok: false, error: String((e && e.message) || e), guardados: guardados }); }
+      guardados++; if (v > maxv) maxv = v;
+    }
+    return enviar(res, 200, { ok: true, guardados: guardados, version: maxv });
   }
 
   if (ruta === '/api/registro' && metodo === 'POST') {
