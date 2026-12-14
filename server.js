@@ -570,6 +570,16 @@ const datos = {
     if (!x) { FILE.sync.push(row); } else { Object.assign(x, row); }
     salvarArchivo(); return row;
   },
+  // ---- Consulta pública de un lote por su código (portal del cliente) ----
+  async loteConsulta(uid, codigo) {
+    const cod = String(codigo || '').trim().toLowerCase();
+    if (!uid || !cod) return null;
+    let rows;
+    if (USA_SB) rows = await sb('GET', 'sync?usuario_id=eq.' + encodeURIComponent(uid) + '&coleccion=eq.clientes&borrado=eq.false&select=datos');
+    else rows = (FILE.sync || []).filter(r => r.usuario_id === uid && r.coleccion === 'clientes' && !r.borrado);
+    for (const r of (rows || [])) { const c = r && r.datos; if (c && String(c.lote || '').trim().toLowerCase() === cod) return c; }
+    return null;
+  },
   async agregarPrecio(p) {
     if (USA_SB) { const r = await sb('POST', 'precios', p); return r[0]; }
     if (!FILE.precios) FILE.precios = [];
@@ -795,6 +805,24 @@ async function router(req, res) {
       guardados++; if (v > maxv) maxv = v;
     }
     return enviar(res, 200, { ok: true, guardados: guardados, version: maxv });
+  }
+
+  // ---- Portal del cliente: consulta pública por código de lote (sin login) ----
+  if (ruta === '/api/lote' && metodo === 'GET') {
+    const cuenta = String(url.searchParams.get('cuenta') || '').trim();
+    const codigo = String(url.searchParams.get('codigo') || '').trim();
+    if (!cuenta || !codigo) return enviar(res, 200, { ok: false, error: 'Falta la cuenta o el código de lote' });
+    let c; try { c = await datos.loteConsulta(cuenta, codigo); } catch (e) { return enviar(res, 200, { ok: false, error: String((e && e.message) || e) }); }
+    if (!c) return enviar(res, 200, { ok: false, noEncontrado: true });
+    // Solo los campos necesarios para mostrar el estado (sin teléfono ni datos privados)
+    const pagos = Array.isArray(c.pagos) ? c.pagos.map(p => ({ valor: +(p && p.valor) || 0, fecha: (p && p.fecha) || '', concepto: (p && p.concepto) || '', cuotas: +(p && p.cuotas) || 0, num: (p && p.num) || '' })) : [];
+    const lote = {
+      lote: c.lote || codigo, nombre: c.nombre || '', forma: c.forma || '',
+      precioLista: +c.precioLista || 0, descuento: +c.descuento || 0, precioFinal: +c.precioFinal || 0,
+      cuotaInicial: +c.cuotaInicial || 0, plazo: +c.plazo || 0, valorCuota: +c.valorCuota || 0,
+      modalidad: c.modalidad || '', creado: c.creado || '', pagos: pagos
+    };
+    return enviar(res, 200, { ok: true, lote: lote });
   }
 
   if (ruta === '/api/registro' && metodo === 'POST') {
