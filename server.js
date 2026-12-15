@@ -858,7 +858,7 @@ async function router(req, res) {
     const cuenta = String(url.searchParams.get('cuenta') || '').trim();
     if (!cuenta) return enviar(res, 200, { ok: false, error: 'Falta la cuenta' });
     let d; try { d = await datos.planoConsulta(cuenta); } catch (e) { return enviar(res, 200, { ok: false, error: String((e && e.message) || e) }); }
-    return enviar(res, 200, { ok: true, marks: (d && d.marks) || [], leyenda: (d && d.leyenda) || null });
+    return enviar(res, 200, { ok: true, marks: (d && d.marks) || [], leyenda: (d && d.leyenda) || null, imagen: (d && d.imagen) || null, nombre: (d && d.nombre) || null });
   }
 
   // ---- Portal del asesor (solo lectura): sus propios clientes, verificado por clave ----
