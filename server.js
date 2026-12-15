@@ -580,6 +580,34 @@ const datos = {
     for (const r of (rows || [])) { const c = r && r.datos; if (c && String(c.lote || '').trim().toLowerCase() === cod) return c; }
     return null;
   },
+  // ---- Plano público (solo lectura, para clientes y asesores) ----
+  async planoConsulta(uid) {
+    if (!uid) return null;
+    let rows;
+    if (USA_SB) rows = await sb('GET', 'sync?usuario_id=eq.' + encodeURIComponent(uid) + '&coleccion=eq.plano&item_id=eq.victoria&borrado=eq.false&select=datos');
+    else rows = (FILE.sync || []).filter(r => r.usuario_id === uid && r.coleccion === 'plano' && r.item_id === 'victoria' && !r.borrado);
+    const r = (rows || [])[0];
+    return r && r.datos ? r.datos : null;
+  },
+  // ---- Lista de comisionistas (para verificar la clave del asesor) ----
+  async comisLista(uid) {
+    if (!uid) return [];
+    let rows;
+    if (USA_SB) rows = await sb('GET', 'sync?usuario_id=eq.' + encodeURIComponent(uid) + '&coleccion=eq.ajustes&item_id=eq.comisionistas&borrado=eq.false&select=datos');
+    else rows = (FILE.sync || []).filter(r => r.usuario_id === uid && r.coleccion === 'ajustes' && r.item_id === 'comisionistas' && !r.borrado);
+    const r = (rows || [])[0];
+    return (r && r.datos && Array.isArray(r.datos.lista)) ? r.datos.lista : [];
+  },
+  // ---- Clientes de un asesor (solo los que él vendió) ----
+  async comisClientes(uid, comisId) {
+    if (!uid || !comisId) return [];
+    let rows;
+    if (USA_SB) rows = await sb('GET', 'sync?usuario_id=eq.' + encodeURIComponent(uid) + '&coleccion=eq.clientes&borrado=eq.false&select=datos');
+    else rows = (FILE.sync || []).filter(r => r.usuario_id === uid && r.coleccion === 'clientes' && !r.borrado);
+    const out = [];
+    for (const r of (rows || [])) { const c = r && r.datos; if (c && c.vendedor === comisId) out.push(c); }
+    return out;
+  },
   async agregarPrecio(p) {
     if (USA_SB) { const r = await sb('POST', 'precios', p); return r[0]; }
     if (!FILE.precios) FILE.precios = [];
@@ -823,6 +851,33 @@ async function router(req, res) {
       modalidad: c.modalidad || '', creado: c.creado || '', pagos: pagos
     };
     return enviar(res, 200, { ok: true, lote: lote });
+  }
+
+  // ---- Plano público (solo lectura): colores de disponibilidad para clientes y asesores ----
+  if (ruta === '/api/plano' && metodo === 'GET') {
+    const cuenta = String(url.searchParams.get('cuenta') || '').trim();
+    if (!cuenta) return enviar(res, 200, { ok: false, error: 'Falta la cuenta' });
+    let d; try { d = await datos.planoConsulta(cuenta); } catch (e) { return enviar(res, 200, { ok: false, error: String((e && e.message) || e) }); }
+    return enviar(res, 200, { ok: true, marks: (d && d.marks) || [], leyenda: (d && d.leyenda) || null });
+  }
+
+  // ---- Portal del asesor (solo lectura): sus propios clientes, verificado por clave ----
+  if (ruta === '/api/asesor' && metodo === 'GET') {
+    const cuenta = String(url.searchParams.get('cuenta') || '').trim();
+    const comis = String(url.searchParams.get('comis') || '').trim();
+    const nombre = String(url.searchParams.get('nombre') || '').trim();
+    const clave = String(url.searchParams.get('clave') || '').trim();
+    if (!cuenta || (!comis && !nombre)) return enviar(res, 200, { ok: false, error: 'Falta la cuenta o el nombre del asesor' });
+    let lista; try { lista = await datos.comisLista(cuenta); } catch (e) { return enviar(res, 200, { ok: false, error: String((e && e.message) || e) }); }
+    const cm = (lista || []).find(x => x && (x.id === comis || (nombre && String(x.nombre || '').trim().toLowerCase() === nombre.toLowerCase())));
+    if (!cm) return enviar(res, 200, { ok: false, noEncontrado: true });
+    if (String(cm.pin || '') !== clave) return enviar(res, 200, { ok: false, claveMal: true });
+    let cls; try { cls = await datos.comisClientes(cuenta, cm.id); } catch (e) { return enviar(res, 200, { ok: false, error: String((e && e.message) || e) }); }
+    const out = (cls || []).map(c => {
+      const pagos = Array.isArray(c.pagos) ? c.pagos.map(p => ({ valor: +(p && p.valor) || 0, fecha: (p && p.fecha) || '', concepto: (p && p.concepto) || '', cuotas: +(p && p.cuotas) || 0 })) : [];
+      return { nombre: c.nombre || '', lote: c.lote || '', telefono: c.telefono || '', forma: c.forma || '', precioLista: +c.precioLista || 0, descuento: +c.descuento || 0, precioFinal: +c.precioFinal || 0, cuotaInicial: +c.cuotaInicial || 0, plazo: +c.plazo || 0, valorCuota: +c.valorCuota || 0, modalidad: c.modalidad || '', creado: c.creado || '', pagos: pagos };
+    });
+    return enviar(res, 200, { ok: true, nombre: cm.nombre, clientes: out });
   }
 
   if (ruta === '/api/registro' && metodo === 'POST') {
